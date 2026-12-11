@@ -1,0 +1,13 @@
+# What Traefik routes: everything on the `web` entry point goes to the bookings API.
+# The service is named `bookings`, so its metrics carry service="bookings@file".
+http:
+  routers:
+    bookings:
+      rule: PathPrefix(`/`)
+      entryPoints: [web]
+      service: bookings
+  services:
+    bookings:
+      loadBalancer:
+        servers:
+          - url: http://bookings:8080

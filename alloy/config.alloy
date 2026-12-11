@@ -1,0 +1,33 @@
+// Scrapes Traefik and sends three metric names to Grafana Cloud. The keep-list is the whole
+// point: Traefik exports dozens of series the SLOs never read, and on the Free plan every
+// active series counts against 10,000.
+//
+// The three GRAFANA_CLOUD_* variables come from .env (see .env.example).
+
+prometheus.scrape "traefik" {
+  targets         = [{"__address__" = "traefik:8082", "job" = "traefik"}]
+  scrape_interval = "60s"
+  forward_to      = [prometheus.relabel.keep_slo_metrics.receiver]
+}
+
+prometheus.relabel "keep_slo_metrics" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "traefik_service_requests_total|traefik_service_request_duration_seconds_bucket|traefik_service_request_duration_seconds_count"
+    action        = "keep"
+  }
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  external_labels = {"cluster" = "slo-as-code-example"}
+
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_PROMETHEUS_URL")
+
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_PROMETHEUS_USER")
+      password = sys.env("GRAFANA_CLOUD_TOKEN")
+    }
+  }
+}

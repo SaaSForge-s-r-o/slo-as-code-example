@@ -1,0 +1,191 @@
+# Simulated traffic for the rules in prometheus/rules/slo-bookings.yaml.
+# Run: promtool test rules prometheus/tests/slo-bookings.test.yaml   (or scripts/check.sh)
+#
+# Every scenario sends 300 requests a minute and starts with two healthy days (2,880
+# minutes), so that every window up to one day is full of real data. Then something goes
+# wrong. The times in the comments are minutes or hours after that moment.
+#
+# The 503 series exists from the start, at 0. That matters: rate() cannot see the first
+# sample of a series that has just appeared, so a counter that starts at 300 looks like no
+# errors at all. (An earlier version of the blip scenario did exactly that and proved nothing.)
+#
+# Thresholds for bookings-availability (budget 0.5%), as error ratios:
+#   page    13.44 x 0.005 = 6.72% over 1h and 5m     5.6 x 0.005 = 2.8% over 6h and 30m
+#   ticket   2.8  x 0.005 = 1.4%  over 1d and 2h   0.9333 x 0.005 = 0.467% over 3d and 6h
+rule_files:
+  - ../rules/slo-bookings.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: healthy traffic raises nothing, and the error ratio is 0, not absent
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x4320'
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 3d
+        alertname: SLOBudgetBurningSlowly
+        exp_alerts: []
+    promql_expr_test:
+      # No 5xx series exists at all. Without `or vector(0)` this would return nothing.
+      - expr: slo:error_ratio:rate5m{slo="bookings-availability"}
+        eval_time: 3d
+        exp_samples:
+          - labels: 'slo:error_ratio:rate5m{slo="bookings-availability"}'
+            value: 0
+
+  # 1h ratio = t/60, above 6.72% after 4.03 minutes; then `for: 2m`.
+  - name: a total outage pages within ten minutes, not within three
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2880 864000+0x60'
+      - series: 'traefik_service_requests_total{service="bookings@file",code="503"}'
+        values: '0x2880 300+300x59'
+    alert_rule_test:
+      - eval_time: 2883m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 2890m
+        alertname: SLOBudgetBurningFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: bookings-availability
+            exp_annotations:
+              summary: 'bookings-availability: the error budget is burning fast'
+              description: >-
+                At this rate the 28-day error budget of bookings-availability is gone within days: 2% of it was spent in the last hour, or 5% in the last six hours. Act now.
+
+  # One minute of total failure is 1.67% of an hour: under 6.72%. This is the alert that
+  # "error rate above 1%" gets wrong.
+  - name: a one-minute blip pages nobody and opens no ticket
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2880 864000+0x1 864300+300x600'
+      - series: 'traefik_service_requests_total{service="bookings@file",code="503"}'
+        values: '0x2880 300+0x600'
+    alert_rule_test:
+      # Minutes 3 and 4 are when a too-eager rule would fire: after `for: 2m`, and before
+      # the 5-minute window is clean again.
+      - eval_time: 2883m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 2884m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 2885m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 2900m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 3480m
+        alertname: SLOBudgetBurningSlowly
+        exp_alerts: []
+
+  # 2% of requests fail: a burn rate of 4. The 28-day budget would be gone in a week, but no
+  # single hour looks alarming. 1d ratio = 2% x t/24h, above 1.4% after 16.8 hours.
+  - name: a slow leak of 2% opens a ticket within a day and never pages
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2880 864294+294x1440'
+      - series: 'traefik_service_requests_total{service="bookings@file",code="503"}'
+        values: '0x2880 6+6x1439'
+    alert_rule_test:
+      - eval_time: 3600m # 12 hours in
+        alertname: SLOBudgetBurningSlowly
+        exp_alerts: []
+      - eval_time: 4080m # 20 hours in
+        alertname: SLOBudgetBurningSlowly
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: bookings-availability
+            exp_annotations:
+              summary: 'bookings-availability: the error budget is burning slowly'
+              description: >-
+                10% of the 28-day error budget of bookings-availability was spent in the last day or the last three days. Nobody needs to wake up; look at it on the next working day.
+      - eval_time: 4080m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+
+  # Every request takes longer than 300 ms but still succeeds. Availability sees nothing;
+  # latency (budget 1%) pages: 1h ratio = t/60, above 13.44% after 8.1 minutes.
+  - name: slow but successful responses page on latency only
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2940'
+      - series: 'traefik_service_request_duration_seconds_count{service="bookings@file"}'
+        values: '0+300x2940'
+      - series: 'traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}'
+        values: '0+300x2880 864000+0x60'
+    alert_rule_test:
+      - eval_time: 2895m
+        alertname: SLOBudgetBurningFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: bookings-latency
+            exp_annotations:
+              summary: 'bookings-latency: the error budget is burning fast'
+              description: >-
+                At this rate the 28-day error budget of bookings-latency is gone within days: 2% of it was spent in the last hour, or 5% in the last six hours. Act now.
+
+  # The alert must also stop. Six minutes of outage, then healthy again: the 5-minute window
+  # is clean five minutes later, which ends the page although the 1h window is still above
+  # 6.72%. The outage is kept under ten minutes on purpose: ten minutes of total failure
+  # are 2.8% of six hours, which is the second paging condition (5% of the budget in 6h),
+  # and that one keeps paging until the errors leave its 30-minute window.
+  - name: the page ends soon after a short outage ends
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2880 864000+0x6 864300+300x60'
+      - series: 'traefik_service_requests_total{service="bookings@file",code="503"}'
+        values: '0x2880 300+300x5 1800+0x60'
+    alert_rule_test:
+      - eval_time: 2888m
+        alertname: SLOBudgetBurningFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: bookings-availability
+            exp_annotations:
+              summary: 'bookings-availability: the error budget is burning fast'
+              description: >-
+                At this rate the 28-day error budget of bookings-availability is gone within days: 2% of it was spent in the last hour, or 5% in the last six hours. Act now.
+      - eval_time: 2895m
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []
+
+  # Twenty minutes of outage spend more than 5% of the budget within six hours. The page
+  # then outlives the repair by design, until the errors have left the 30-minute window.
+  - name: after a long outage the page stays for up to half an hour
+    interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{service="bookings@file",code="200"}'
+        values: '0+300x2880 864000+0x20 864300+300x90'
+      - series: 'traefik_service_requests_total{service="bookings@file",code="503"}'
+        values: '0x2880 300+300x19 6000+0x90'
+    alert_rule_test:
+      - eval_time: 2915m # 15 minutes after the repair
+        alertname: SLOBudgetBurningFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: bookings-availability
+            exp_annotations:
+              summary: 'bookings-availability: the error budget is burning fast'
+              description: >-
+                At this rate the 28-day error budget of bookings-availability is gone within days: 2% of it was spent in the last hour, or 5% in the last six hours. Act now.
+      - eval_time: 2935m # 35 minutes after the repair
+        alertname: SLOBudgetBurningFast
+        exp_alerts: []

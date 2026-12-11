@@ -1,0 +1,201 @@
+# The two SLOs of the bookings API as Prometheus rules: one error ratio per window, the error
+# budget, and alerts on how fast the budget burns. This is the hand-written form of what
+# Grafana's SLO feature generates from terraform/slo.tf; it runs in the local Prometheus so
+# that the arithmetic can be tested (prometheus/tests) and a drill can be run without a
+# Grafana Cloud account (scripts/drill.sh).
+#
+# | slo                   | good events / all events                    | objective | measured at    |
+# |-----------------------|---------------------------------------------|-----------|----------------|
+# | bookings-availability | responses that are not 5xx / all responses  | 99.5%     | Traefik (edge) |
+# | bookings-latency      | responses within 300 ms / all responses     | 99%       | Traefik (edge) |
+#
+# Every ratio is an ERROR ratio (bad events / all events), so that
+#   burn rate = error ratio / error budget
+# and a burn rate of 1 uses the budget up in exactly one SLO period.
+#
+# SLO period: 28 days = 672 hours. The alert factors below assume it. They follow the method
+# of the SRE Workbook, chapter 5 (table 5-8), whose numbers 14.4, 6, 3 and 1 are for a 30-day
+# period:
+#   factor = share of the budget spent x period / long window
+#
+# | severity | budget spent | long window | short window | 30 days | 28 days (used here)  |
+# |----------|--------------|-------------|--------------|---------|----------------------|
+# | page     | 2%           | 1h          | 5m           | 14.4    | 0.02 x 672/1  = 13.44 |
+# | page     | 5%           | 6h          | 30m          | 6       | 0.05 x 672/6  = 5.6   |
+# | ticket   | 10%          | 1d          | 2h           | 3       | 0.10 x 672/24 = 2.8   |
+# | ticket   | 10%          | 3d          | 6h           | 1       | 0.10 x 672/72 = 0.9333 |
+#
+# The short window makes the alert stop soon after the errors stop.
+#
+# To change an objective, change the one slo:error_budget:ratio rule of that SLO
+# (error budget = 1 - objective). Nothing else contains the number.
+groups:
+  - name: slo-bookings-sli
+    interval: 30s
+    rules:
+      - record: slo:error_budget:ratio
+        expr: vector(0.005)
+        labels:
+          slo: bookings-availability
+      - record: slo:error_budget:ratio
+        expr: vector(0.01)
+        labels:
+          slo: bookings-latency
+      # `or vector(0)`: while no request has failed, no 5xx series exists; without it the
+      # ratio would be absent instead of 0.
+      - record: slo:error_ratio:rate5m
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[5m])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[5m]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate5m
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[5m]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[5m]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate30m
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[30m])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[30m]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate30m
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[30m]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[30m]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate1h
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[1h])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[1h]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate1h
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[1h]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[1h]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate2h
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[2h])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[2h]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate2h
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[2h]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[2h]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate6h
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[6h])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[6h]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate6h
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[6h]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[6h]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate1d
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[1d])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[1d]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate1d
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[1d]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[1d]))
+          )
+        labels:
+          slo: bookings-latency
+      - record: slo:error_ratio:rate3d
+        expr: |
+          (sum(rate(traefik_service_requests_total{service="bookings@file",code=~"5.."}[3d])) or vector(0))
+          /
+          sum(rate(traefik_service_requests_total{service="bookings@file"}[3d]))
+        labels:
+          slo: bookings-availability
+      - record: slo:error_ratio:rate3d
+        expr: |
+          1 - (
+            sum(rate(traefik_service_request_duration_seconds_bucket{service="bookings@file",le="0.3"}[3d]))
+            /
+            sum(rate(traefik_service_request_duration_seconds_count{service="bookings@file"}[3d]))
+          )
+        labels:
+          slo: bookings-latency
+
+  - name: slo-bookings-alerts
+    interval: 30s
+    rules:
+      - alert: SLOBudgetBurningFast
+        expr: |
+          (
+              slo:error_ratio:rate1h > on (slo) (13.44 * slo:error_budget:ratio)
+              and on (slo)
+              slo:error_ratio:rate5m > on (slo) (13.44 * slo:error_budget:ratio)
+            )
+            or
+            (
+              slo:error_ratio:rate6h > on (slo) (5.6 * slo:error_budget:ratio)
+              and on (slo)
+              slo:error_ratio:rate30m > on (slo) (5.6 * slo:error_budget:ratio)
+            )
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: '{{ $labels.slo }}: the error budget is burning fast'
+          description: >-
+            At this rate the 28-day error budget of {{ $labels.slo }} is gone within days: 2% of it was spent in the last hour, or 5% in the last six hours. Act now.
+      - alert: SLOBudgetBurningSlowly
+        expr: |
+          (
+              slo:error_ratio:rate1d > on (slo) (2.8 * slo:error_budget:ratio)
+              and on (slo)
+              slo:error_ratio:rate2h > on (slo) (2.8 * slo:error_budget:ratio)
+            )
+            or
+            (
+              slo:error_ratio:rate3d > on (slo) (0.9333 * slo:error_budget:ratio)
+              and on (slo)
+              slo:error_ratio:rate6h > on (slo) (0.9333 * slo:error_budget:ratio)
+            )
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $labels.slo }}: the error budget is burning slowly'
+          description: >-
+            10% of the 28-day error budget of {{ $labels.slo }} was spent in the last day or the last three days. Nobody needs to wake up; look at it on the next working day.

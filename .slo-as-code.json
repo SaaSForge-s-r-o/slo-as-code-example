@@ -1,0 +1,6 @@
+{
+  "periodDays": 28,
+  "ruleFiles": ["prometheus/rules/*.yaml"],
+  "ruleTests": ["prometheus/tests/*.test.yaml"],
+  "terraformDir": "terraform"
+}

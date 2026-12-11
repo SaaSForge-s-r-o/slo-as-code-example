@@ -1,0 +1,19 @@
+# The local Prometheus: scrapes Traefik, evaluates the SLO rules. Alerts are shown on
+# http://localhost:19090/alerts; no Alertmanager is attached, nobody is notified.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+
+scrape_configs:
+  - job_name: traefik
+    static_configs:
+      - targets: [traefik:8082]
+    # The keep-list: the SLOs need exactly these three metric names. Everything else
+    # Traefik exports is dropped before it is stored. alloy/config.alloy has the same list.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: traefik_service_requests_total|traefik_service_request_duration_seconds_bucket|traefik_service_request_duration_seconds_count
+        action: keep
